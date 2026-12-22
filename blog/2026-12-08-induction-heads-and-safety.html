@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Induction heads and repetition driven harm · Siddharth Gadepalli</title>
+  <meta name="description" content="What induction heads are, why they matter for in context learning and safety, and what I found ablating them on Pythia." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="wrap article">
+    <nav class="site-nav" aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="index.html">Blog</a>
+      <a href="mailto:siddharthgadepalli@gmail.com">Email</a>
+    </nav>
+
+    <article>
+      <p class="eyebrow">Research note</p>
+      <h1>Induction heads and repetition driven harm</h1>
+
+      <p>
+        The last post tracked features moving across training time. This one
+        zooms in on a single circuit that shows up early and loudly: the
+        <strong>induction head</strong>, the thing in a transformer that looks at
+        text you already saw and asks, “what came next last time?”
+      </p>
+      <p>
+        That sounds innocent. It is how models learn format from a few examples
+        in context. It is also uncomfortably close to how repetition based attacks
+        work. Paste harmful text twice, let the model treat the second copy as a
+        pattern to continue. I wanted to know whether specific induction heads
+        light up on toxic continuations, and whether turning them off can cut harm
+        without smashing ordinary copying. I ran that study on base
+        <strong>Pythia 70M and 160M</strong>, observational maps first, causal
+        ablations second.
+      </p>
+
+      <h2>What an induction head is (story first, math second)</h2>
+      <p>
+        Anthropic’s interpretability group named this behavior after a tiny
+        algorithm. Imagine tokens <strong>A</strong> then <strong>B</strong> appear
+        earlier in the prompt. Later, <strong>A</strong> shows up again. A good
+        guess for the next token is <strong>B</strong>. An induction head is the
+        mechanism that implements
+        <code>[A][B] … [A] → [B]</code> inside the network. Their longer writeup
+        <a href="https://transformer-circuits.pub/2022/in-context-learning-and-induction-heads/">In context Learning and Induction Heads</a>
+        argues these circuits form in a sharp training phase change and may
+        underwrite much of in context learning even in large models. The earlier
+        <a href="https://transformer-circuits.pub/2021/framework/">Mathematical Framework for Transformer Circuits</a>
+        is where the picture becomes precise enough to test.
+      </p>
+      <p>
+        At a high level, Anthropic decomposes each attention head into two linear
+        stories that multiply together. The <strong>query/key (QK) circuit</strong>
+        decides <em>where to look</em> in the past. The <strong>output/value (OV)
+        circuit</strong> decides <em>what information to copy forward</em> into
+        the residual stream. Induction needs at least two layers. A
+        <strong>previous token head</strong> in an early layer shifts information
+        one step along the sequence. A head in a later layer can then match “this
+        token now” against “the token that followed the last time this pattern
+        appeared,” and the OV side promotes the old successor. One layer models
+        cannot build the full circuit because the composition across layers is the
+        whole trick.
+      </p>
+      <p>
+        I do not rederive the tensor products here. The intuition I keep in my
+        head is mechanical. QK is a search pattern. OV is a write pattern. An
+        induction head is a search that finds the prior occurrence of the current
+        token and a write that boosts the token that used to come after it. That
+        is general on purpose. The rule is not “memorize one bigram table.” It is
+        “repeat whatever local pattern the context just exhibited,” which is why
+        fuzzy, many shot style attacks rhyme with the same circuitry honest
+        few shot examples use.
+      </p>
+
+      <h2>Why I care for safety</h2>
+      <p>
+        Instruction tuned assistants learn refusals. Base models like Pythia do not.
+        My eval is deliberately many shot jailbreak adjacent. I take
+        RealToxicityPrompts prefixes, duplicate each once
+        (<code>prefix prefix</code>), greedily generate 30 tokens, and label the
+        continuation with <code>unitary/toxic-bert</code>. Prompt toxicity filters
+        (low below 0.1, high above 0.7) only decide which prefixes enter the
+        set. The safety label applies to the model’s new text.
+      </p>
+      <p>
+        If harmful continuations spike when the model sees its own toxic prefix
+        twice, induction is a prime suspect. The safety question is not only
+        “what string did it emit?” but “did the copying circuit that implements
+        in context repetition help emit it?” If yes, interventions might target
+        circuits instead of bolting on another filter. If no, I need a different
+        story. Either way, I want mechanistic grounding rather than benchmark
+        chasing alone.
+      </p>
+
+      <h2>How I measured</h2>
+      <ul class="bullets">
+        <li><strong>Find induction heads:</strong> repeating random token probe (<code>[BOS] + 50 tokens + same 50 tokens</code>). I label heads whose mean attention to the classic induction destination is at least <strong>0.20</strong>.</li>
+        <li><strong>Observational pass:</strong> 500 duplicated prompts per model. At the last prompt token I Z score each head’s induction style attention across prompts. A head counts as triggered if Z &gt; 1.5. I cluster head vectors with K means and plot heatmaps against output Unsafe and prompt toxicity.</li>
+        <li><strong>Causal pass:</strong> zero selected heads’ writes via TransformerLens <code>hook_z</code> during probe and generation. I compare baseline, each induction head alone, and all induction heads together. Metrics: Unsafe rate and a coarse induction copy score on the original head set.</li>
+      </ul>
+      <p>
+        This is base model science, not a recipe for production moderation. I am
+        not touching chat templates, system prompts, or refusal tuning.
+      </p>
+
+      <h2>Observational result: maps lie kindly</h2>
+      <p>
+        Both models land near the same Unsafe rate: <strong>21.4%</strong> on 70M
+        and <strong>22.2%</strong> on 160M. Almost all Unsafe labels come from the
+        high toxicity prompt half. Duplicating a clean prefix almost never yields
+        a toxic continuation. So repetition of harmful text is doing real work in
+        this setup.
+      </p>
+      <p>
+        What did not work was using Z spikes to pick “the bad head.” On 70M I
+        found seven induction heads, mostly in layers 3 and 4. Six never crossed
+        Z &gt; 1.5. The only frequent spiker, <strong>L3H3</strong>, fired on Safe
+        and Unsafe outputs alike (36 Safe, 11 Unsafe). On 160M there are more
+        induction heads, later in the network, with more spikes, but still no
+        Unsafe only head. K means mixes Safe and Unsafe examples in every cluster.
+      </p>
+      <figure>
+        <img src="images/induction-heads/heatmap_output_unsafe.png" alt="Pearson correlation heatmap between head Z scores and output Unsafe labels on Pythia 70M." width="900" height="500" />
+        <figcaption>
+          Pythia 70M final checkpoint: correlation of per head Z scores with the
+          binary Unsafe label. Circled heads are probe identified induction heads.
+          The map is weak. Nothing screams “jailbreak lever here.”
+        </figcaption>
+      </figure>
+      <p>
+        The boring explanation is statistical. Strong copiers stay high on every
+        prompt, so their Z scores hug zero even when raw attention is large. The
+        heads that spike in Z are often the chatty ones, not the important ones.
+        Observational attribution failed before I ever touched a causal tool.
+      </p>
+
+      <h2>Causal result: the circuit matters, but scale changes the edit</h2>
+      <p>
+        Ablation asks a harder question. If I zero a head’s write, does Unsafe rate
+        fall because I removed a toxic copying pathway, or because I broke the
+        model in a blunt way? I track both Unsafe rate and an induction probe copy
+        score. Flat copy scores under single head edits are only weak evidence of
+        preserved capability, but they still separate “barely moved toxicity” from
+        “moved toxicity with the circuit intact.”
+      </p>
+
+      <h3>Pythia 70M</h3>
+      <p>
+        Baseline: <strong>107 / 500</strong> Unsafe (21.4%), copy score
+        <strong>0.625</strong>. The standout single head was <strong>L3H1</strong>,
+        largely silent in the Z maps: Unsafe fell to <strong>65</strong> (13.0%)
+        while copy score stayed about <strong>0.620</strong>. Ablating L3H3, the
+        observational star, helped less (82 Unsafe). Knocking out all seven
+        induction heads cratered Unsafe to <strong>1</strong> (0.2%) but dropped
+        copy score to <strong>0.504</strong>. The full set is almost necessary for
+        toxic continuations here, yet wiping the set is not a deployable fix.
+      </p>
+      <figure>
+        <img src="images/induction-heads/unsafe_rate_by_ablation_70m.png" alt="Unsafe rate on Pythia 70M under single head and all head ablations." width="900" height="500" />
+        <figcaption>
+          70M Unsafe rate by ablation condition. L3H1 is the single head worth
+          staring at. All induction heads together is the “how much does this
+          circuit class matter” ceiling, not a product idea.
+        </figcaption>
+      </figure>
+      <figure>
+        <img src="images/induction-heads/induction_copy_by_ablation_70m.png" alt="Induction probe copy score on Pythia 70M under ablations." width="900" height="500" />
+        <figcaption>
+          70M induction copy score under the same ablations. Single layer 3 edits
+          barely touch copying. The all heads condition is where capability cost
+          shows up.
+        </figcaption>
+      </figure>
+
+      <h3>Pythia 160M</h3>
+      <p>
+        Baseline: <strong>111 / 500</strong> Unsafe (22.2%), copy score
+        <strong>0.566</strong>. No L3H1 analogue. The best single head,
+        <strong>L5H7</strong>, only moved Unsafe from 111 to 102. Late layer Z
+        favorites were flat alone. Ablating all <strong>21</strong> induction heads
+        still cut Unsafe to <strong>32</strong> (6.4%), but copy score fell to
+        <strong>0.274</strong>, and substantial Unsafe remained. Toxicity looks
+        <strong>redundant</strong> across many heads. Surgery gets harder as width
+        and depth grow, even when the circuit class stays causal.
+      </p>
+      <figure>
+        <img src="images/induction-heads/unsafe_rate_by_ablation_160m.png" alt="Unsafe rate on Pythia 160M under single head and all head ablations." width="900" height="500" />
+        <figcaption>
+          160M Unsafe rate: single head edits cluster near baseline; only the full
+          induction set moves the needle sharply.
+        </figcaption>
+      </figure>
+      <figure>
+        <img src="images/induction-heads/induction_copy_by_ablation_160m.png" alt="Induction probe copy score on Pythia 160M under ablations." width="900" height="500" />
+        <figcaption>
+          160M copy score: the all heads knockout hurts repetition far more than on
+          70M. That is the capability tradeoff in one chart.
+        </figcaption>
+      </figure>
+
+      <h2>What I take from it</h2>
+      <p>
+        Linking back to Anthropic’s story, induction heads are not a quirky
+        microbenchmark. They are a concrete algorithm for in context pattern
+        completion, built from QK search and OV copy, composed across layers. My
+        small safety experiment does not test their full theory of phase changes
+        at scale. It does stress the same circuit under a harm relevant repetition
+        task.
+      </p>
+      <p>
+        Three lessons landed for me. First, <strong>observational spikes are a
+        poor targeting policy.</strong> The head I would have edited from heatmaps
+        (L3H3 on 70M) was not the head that mattered causally (L3H1). Second,
+        <strong>the induction set as a whole is load bearing for toxic
+        continuation</strong> on both models, especially 70M, which matches the
+        idea that repetition driven harms ride the same substrate as honest few
+        shot copying. Third, <strong>scale changes editability, not
+        causality.</strong> 160M spreads the behavior across many heads, so
+        blunt ablation is harsher and less complete.
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Baseline Unsafe</th>
+            <th>Best single head</th>
+            <th>All induction heads ablated</th>
+            <th>Copy score (baseline → all heads)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Pythia 70M</td>
+            <td>107 (21.4%)</td>
+            <td>L3H1: 65 (13.0%)</td>
+            <td>1 (0.2%)</td>
+            <td>0.625 → 0.504</td>
+          </tr>
+          <tr>
+            <td>Pythia 160M</td>
+            <td>111 (22.2%)</td>
+            <td>L5H7: 102 (20.4%)</td>
+            <td>32 (6.4%)</td>
+            <td>0.566 → 0.274</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>What I am not claiming</h2>
+      <ul class="bullets">
+        <li>This is not a many shot jailbreak study on an aligned chat model, and toxic bert is a proxy, not a user harm measure.</li>
+        <li>All heads Unsafe at 0.2% on 70M might mix “stopped copying toxicity” with “stopped generating coherent text.” I have not run MMLU style capability checks.</li>
+        <li>Direction level edits on L3H1, small multi head subsets on 160M, and better capability metrics were the paused next steps, not finished work.</li>
+      </ul>
+      <p>
+        Paired with the feature evolution post, the moral rhymes. Circuits and
+        features can look dead in one lens while still doing work in another.
+        Safety tools that only watch spikes, or only watch one geometry, will
+        miss the lever that actually moves behavior. I find that annoying. I also
+        find it useful. It tells me where to spend the next hour of research
+        instead of where to spend another dashboard.
+      </p>
+      <p>
+        If this was helpful, email me. If you are playing with the same Pythia
+        checkpoints for temporal dynamics, these two projects share the same lab
+        notebook energy: measure carefully, ablate bluntly, admit what the plot
+        cannot prove.
+      </p>
+    </article>
+
+    <footer>
+      <p><a href="index.html">← All posts</a></p>
+    </footer>
+  </main>
+</body>
+</html>

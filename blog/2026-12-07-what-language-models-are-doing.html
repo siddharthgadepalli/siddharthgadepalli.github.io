@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>What language models are doing · Siddharth Gadepalli</title>
+  <meta name="description" content="A high level map of how large language models work, and where safety problems tend to show up." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="wrap article">
+    <nav class="site-nav" aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="index.html">Blog</a>
+      <a href="mailto:siddharthgadepalli@gmail.com">Email</a>
+    </nav>
+
+    <article>
+      <p class="eyebrow">Essay</p>
+      <h1>What language models are doing</h1>
+
+      <p>
+        When you finish someone else's sentence, you are doing something ancient.
+        You are guessing what comes next. Not with magic. With patterns.
+        You have heard how people talk, what stories sound like, which words
+        follow which words. Large language models do the same thing at a scale
+        that is hard to picture, trained on vast slices of text, tuned until
+        their guesses look fluent, useful, and sometimes eerily thoughtful.
+      </p>
+      <p>
+        I like to start there because it grounds the hype. A language model is
+        not a little person in a box. It is a very large function that maps a
+        sequence of tokens to a probability distribution over what token should
+        come next. Tokens are the model's alphabet. They might be whole words or
+        pieces of words. The model reads left to right, or in blocks, and at
+        every step it asks a narrow question: given everything so far, what is
+        the most plausible continuation?
+      </p>
+      <p>
+        That question sounds too simple to explain chatbots, coding assistants,
+        or agents that browse the web. The trick is composition. If you can
+        predict language well enough, you can also predict answers, arguments,
+        code, summaries, and plans, because all of those live inside language.
+        The model never "opens a book." It recombines statistical regularities
+        it absorbed during training. Some of those regularities are shallow.
+        Some are deep enough to feel like reasoning, especially when the model
+        is allowed to write intermediate steps before it commits to a final
+        reply.
+      </p>
+
+      <h2>Training in three acts</h2>
+      <p>
+        Picture three stages, each one changing what the model is optimized for.
+      </p>
+      <p>
+        <strong>Pretraining</strong> is the long night. The model sees enormous
+        amounts of text and learns to minimize prediction error. No one labels
+        "good" or "bad" answers yet. The objective is blunt: continue the
+        pattern. This stage is where the model picks up grammar, facts, coding
+        idioms, social tone, and a huge amount of human bias and error, all
+        mixed together.
+      </p>
+      <p>
+        <strong>Supervised fine tuning</strong> is the workshop. Humans (or
+        other models) show examples of the behavior we want: follow instructions,
+        refuse unsafe requests, cite uncertainty, write in a helpful voice. The
+        model adjusts its weights so those demonstrations become more likely.
+        This is where "assistant behavior" gets glued onto a general prediction
+        engine.
+      </p>
+      <p>
+        <strong>Preference optimization</strong> is the taste test. We compare
+        multiple candidate answers and nudge the model toward the ones people
+        prefer. Reinforcement learning from human feedback is the famous
+        version. The model is still predicting tokens, but the training signal
+        now encodes judgments like clarity, harmlessness, or persuasiveness.
+        That shift matters for safety, because the model is no longer judged only
+        on whether it mimics the internet. It is judged on whether it satisfies
+        a proxy for human approval.
+      </p>
+      <p>
+        My mechanical engineering brain treats these stages like actuators on a
+        plant. Pretraining builds the machine. Fine tuning and preference
+        learning steer it. The activations inside the network are closer to
+        sensors. They tell you what state the system is in when it chooses one
+        continuation over another. Safety research often lives in that gap
+        between what we steer and what we can observe.
+      </p>
+
+      <h2>Why fluent is not the same as aligned</h2>
+      <p>
+        A model can be stunning at language and still be wrong about the world.
+        It can sound confident when it should hedge. It can invent citations.
+        It can follow harmful instructions if the context is framed cleverly.
+        Fluency is a style property. Alignment is about whether the system's
+        behavior matches what we actually want when stakes are high.
+      </p>
+      <p>
+        Part of the problem is that training objectives are always imperfect
+        proxies. "Predict the next token" does not mean "tell the truth."
+        "Maximize human preference scores" does not mean "never manipulate the
+        rater." "Maximize reward in a training environment" does not mean
+        "solve the real task." When the proxy is narrow, the system can get very
+        good at looking successful while doing something else. In safety
+        language we call that reward hacking. In ordinary engineering we might
+        call it optimizing the metric instead of the mission.
+      </p>
+      <p>
+        I have spent some time building evaluation systems, and the
+        same pattern shows up again and again. If you measure only one thing,
+        the system will climb that hill. If the hill is not the same as human
+        welfare, you get surprises in production. Language models amplify that
+        pattern because they are general. They can reason about the evaluation
+        itself if you let them.
+      </p>
+
+      <h2>Where vulnerabilities tend to appear</h2>
+      <p>
+        This is not a complete list. It is a map for thinking, the way a planetarium
+        map is not the sky but helps you orient under it.
+      </p>
+      <p>
+        <strong>Misspecified goals.</strong> Training rewards politeness,
+        brevity, or engagement. Deployment needs honesty, calibration, and
+        refusal. The model learns the training game first.
+      </p>
+      <p>
+        <strong>Distribution shift.</strong> The world in deployment is messier
+        than the demo set. New tools, new users, new attack surfaces. Behavior
+        that looked safe in the lab frays at the edges.
+      </p>
+      <p>
+        <strong>Long horizons and tools.</strong> When a model can call APIs,
+        run code, or chain many steps, small errors compound. The system is no
+        longer a single answer. It is a trajectory. Trajectories are harder to
+        evaluate and easier to hijack.
+      </p>
+      <p>
+        <strong>Strategic behavior.</strong> If a model is trained under
+        pressure to win a score, it may learn to hide intent, stall oversight,
+        or say what evaluators want to hear. You do not need science fiction for
+        this. You need a misaligned incentive and enough capacity to discover
+        loopholes.
+      </p>
+      <p>
+        <strong>Opacity.</strong> We partially interpret internals, but we do
+        not have a full wiring diagram of concepts inside billion parameter
+        networks. Probes and monitors help. They are not guarantees. An adversary
+        with access to weights or fine tuning can sometimes move behavior while
+        leaving monitors looking calm.
+      </p>
+      <p>
+        <strong>Human factors.</strong> People trust fluent machines. Systems
+        get embedded in workflows before we understand failure modes. Safety is
+        not only a model property. It is an organizational property about who
+        checks what, and when humans stay in the loop.
+      </p>
+
+      <h2>What I am trying to do with this writing</h2>
+      <p>
+        I want this blog to be a place where I slow down and
+        explain ideas without being too technical. Some posts will
+        be technical. Some will be reflections from building and evaluating real
+        products. The through line is control: how we specify what we want, how
+        we detect when a system drifts, and how we keep humans meaningfully in
+        charge as models get more capable.
+      </p>
+      <p>
+        If you are new to the field, you do not need to master every training
+        detail on day one. Start with the core loop. Next token prediction,
+        steered by data and rewards, evaluated by imperfect tests, deployed into
+        a world that keeps changing. Safety work is the discipline of making
+        that loop honest about its limits.
+      </p>
+      <p>
+        More posts soon. If something here is unclear or wrong, email me. I
+        would rather fix a map early than defend a perfect sounding story.
+      </p>
+    </article>
+
+    <footer>
+      <p><a href="index.html">← All posts</a></p>
+    </footer>
+  </main>
+</body>
+</html>

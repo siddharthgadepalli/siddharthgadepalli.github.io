@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Feature evolution across training · Siddharth Gadepalli</title>
+  <meta name="description" content="Tracking sparse autoencoder features across Pythia checkpoints, noise floors, and why temporal dynamics matter for AI safety." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <main class="wrap article">
+    <nav class="site-nav" aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="index.html">Blog</a>
+      <a href="mailto:siddharthgadepalli@gmail.com">Email</a>
+    </nav>
+
+    <article>
+      <p class="eyebrow">Research note</p>
+      <h1>Feature evolution across training</h1>
+
+      <p>
+        Last post I stayed at the surface: language models as next token
+        machines, steered by data and rewards. That picture is honest, but it
+        hides something important. The machine is not frozen. During pretraining,
+        internal structure is moving. Circuits form, split, and get repurposed.
+        If I only ever open the hood after training ends, I am studying a
+        finished fossil and guessing how it grew.
+      </p>
+      <p>
+        This post is about one way to watch that growth. I ran an independent
+        project on <strong>temporal feature dynamics</strong>: train sparse
+        dictionaries on many checkpoints of the same model, try to line up
+        “the same” feature across time, and separate real turnover from
+        measurement noise. The model was EleutherAI’s
+        <strong>Pythia 70M deduped</strong> suite, which publishes weights at
+        many training steps. The tool was a Top K sparse autoencoder (SAE) on
+        layer 3 residuals. The story has a plot twist most interpretability plots
+        skip: sometimes the feature did not die. My map just rotated.
+      </p>
+
+      <h2>Why this matters for safety and alignment</h2>
+      <p>
+        A lot of safety work treats interpretability as a photograph. Train a
+        probe or SAE on today’s model, ship monitors tomorrow. That only works
+        if internal structure is stable under the pressures I care about:
+        fine tuning, preference optimization, deployment drift, adversarial
+        pressure.
+      </p>
+      <p>
+        If features are <strong>scaffolding</strong>, useful early and discarded
+        later, then explanations trained on late checkpoints may miss what
+        mattered early. If features <strong>metamorphose</strong> (same behavior,
+        new geometry), then direction-based probes can look dead while behavior
+        persists. That is uncomfortable for oversight: the sensor and the concept
+        can disagree. Reward hacking and policy obfuscation research often
+        assumes intent can be read off activations. Temporal dynamics are
+        my sanity check on that assumption. Not whether I can interpret a model
+        once, but whether what I interpreted still refers to the same object
+        after training moves on.
+      </p>
+      <p>
+        I am not claiming scaffolding theory is proved. I am claiming the
+        question is real, and the measurement is harder than it looks.
+      </p>
+
+      <h2>The setup in plain language</h2>
+      <p>
+        Picture photographing a city every few years. Each year you hire a new
+        cartographer to draw neighborhoods (SAE features). Neighborhood 10 on the
+        2010 map is not neighborhood 10 in 2020. Different random seeds, same
+        streets. Before you shout “mass demolition,” you need a control: photograph
+        the <em>same</em> city on the <em>same</em> day with two cartographers.
+        That match rate is your <strong>noise floor</strong>. Only differences
+        bigger than that floor are evidence the city changed.
+      </p>
+      <p>
+        Concretely:
+      </p>
+      <ul class="bullets">
+        <li>Pythia checkpoints at steps 1000, 4000, 16000, 36000, 72000, 143000, plus denser early steps 2000 and 3000.</li>
+        <li>Residual stream at layer 3, Top K SAE with 2048 features, K=32 active per token.</li>
+        <li>Train one SAE per checkpoint on a fixed text sample, then match features between adjacent checkpoints with the Hungarian algorithm and a similarity threshold.</li>
+        <li>Later runs used a higher budget (320k train tokens, 8000 SAE steps) after cheap SAEs inflated churn.</li>
+      </ul>
+      <p>
+        Matching uses two notions of “same feature,” not one. <strong>Decoder
+        cosine</strong> asks whether two feature directions point the same way
+        in residual space. <strong>Activation Pearson</strong> asks whether they
+        fire on the same tokens in a fixed eval set. Cosine is geometry.
+        Pearson is behavior. After a few dead ends, I treat Pearson (with its
+        own noise floor) as the primary continuity test, and cosine as the
+        drift test.
+      </p>
+
+      <h2>Lesson one: cheap dictionaries lie loudly</h2>
+      <p>
+        The first MVP run looked apocalyptic. At cosine threshold 0.7, only
+        <strong>6 of 2048</strong> features matched from the first checkpoint
+        all the way to the last. Mean lifespan about one snapshot. Either the
+        model rebuilt itself every hop, or my maps were blurry.
+      </p>
+      <figure>
+        <img src="images/feature-evolution/null_baseline_plot.png" alt="Same-checkpoint versus cross-checkpoint SAE match rates across cosine thresholds." width="900" height="500" />
+        <figcaption>
+          Null baseline on a cheap SAE budget: two seeds on the <em>same</em>
+          Pythia step (blue) still match only about 14% at cosine threshold 0.7, while adjacent
+          cross-checkpoint matching (orange) is ~6%. Much of the “extinction” was
+          cartographer disagreement, not proven turnover.
+        </figcaption>
+      </figure>
+      <p>
+        That orange line sitting under a shaky blue line was the humbling moment.
+        I had not discovered that language models erase their own memories every
+        thousand steps. I had discovered that undertrained SAEs do not repeat
+        themselves.
+      </p>
+
+      <h2>Lesson two: sharper lenses change the story</h2>
+      <p>
+        After raising the SAE budget, the null floor at step 36000 jumped from
+        about 14% to <strong>about 55%</strong> match at cosine threshold 0.7. Persistence from first to
+        last checkpoint rose from 6 to <strong>63</strong> features. Still a
+        small fraction of the dictionary, but an order of magnitude different
+        headline.
+      </p>
+      <figure>
+        <img src="images/feature-evolution/hyp_a_plots.png" alt="Birth and death counts, lifespan histogram, and threshold sweep for feature lineages." width="900" height="500" />
+        <figcaption>
+          HQ SAE life history at cosine threshold 0.7: births and deaths per hop, lifespan
+          distribution, and how persistence changes when the matching threshold
+          tightens or loosens.
+        </figcaption>
+      </figure>
+      <p>
+        Health checks helped too. Dead feature rates stayed at or under about 1%
+        per checkpoint. These were living dictionaries, not junk drawers.
+      </p>
+      <p>
+        The noise floor also <strong>rises</strong> over training: ~37% early
+        (step 1000), ~55% mid (36k), ~63% late (143k) for cosine matching
+        between two seeds on a frozen checkpoint. Two SAEs on a mature model agree
+        with each other more than two SAEs on a newborn model. That is plausibly
+        “representations got easier to carve,” not just better hyperparameters.
+        I call that <strong>recoverability</strong>, not proof of human concepts.
+      </p>
+
+      <h2>Lesson three: early churn is real, but narrow</h2>
+      <p>
+        Once floors exist, you can ask which hops beat them. The dramatic signal
+        concentrates in the hop from step <strong>1000 to 2000</strong>: cosine
+        match about 12% against an early floor of about 37%. That is real
+        turnover, not SAE luck alone.
+      </p>
+      <p>
+        Denser early checkpoints mattered. The coarse hop from 1000 to 4000 looked
+        like about 4% match and felt like chaos. Finer steps showed most of the
+        action between 1000 and 2000. Hops after 2000 often sat near the early
+        floor, which means not informative, like accuracy at chance on a
+        classifier. Late adjacent hops (about 40% match) sit close to a late
+        floor in the 55 to 63% band. I do not sell a late training mass extinction
+        story from these numbers.
+      </p>
+
+      <h2>Lesson four: many “deaths” are Pokemon, not extinctions</h2>
+      <p>
+        Here is the RQ that changed how I read the plots. If cosine matching
+        fails but activation Pearson still finds a partner, the feature may have
+        <strong>evolved</strong>: same firing pattern, rotated decoder. I nicknamed
+        that case Pokemon, after the games where a creature persists but visibly
+        evolves, as opposed to true replacement where both metrics break.
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Hop</th>
+            <th>Cosine match</th>
+            <th>Activation match (r ≥ 0.4)</th>
+            <th>Share of cosine deaths with strong act partner</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1000 to 2000</td>
+            <td>11.8%</td>
+            <td>48.8%</td>
+            <td>42.8%</td>
+          </tr>
+          <tr>
+            <td>2000 to 3000</td>
+            <td>38.5%</td>
+            <td>58.2%</td>
+            <td>41.4%</td>
+          </tr>
+          <tr>
+            <td>4000 to 16000</td>
+            <td>23.2%</td>
+            <td>55.9%</td>
+            <td>44.6%</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <figure>
+        <img src="images/feature-evolution/activation_match_rq_next2.png" alt="Cosine versus activation match rates by checkpoint hop, compared to null floors." width="900" height="500" />
+        <figcaption>
+          Cross-checkpoint match rates with null floors marked. On the 1000 to
+          2000 hop, cosine is far below its floor (about 25 percentage points).
+          Activation match is only modestly below its floor (about 7 percentage
+          points). Direction looks chaotic. Behavior is more
+          continuous than cosine alone suggested.
+        </figcaption>
+      </figure>
+
+      <figure>
+        <img src="images/feature-evolution/activation_match_pokemon_frac.png" alt="Fraction of cosine dead features that still have strong activation partners." width="900" height="500" />
+        <figcaption>
+          Roughly forty percent of cosine “deaths” still have a strong activation
+          partner across hops. Metamorphosis is common, not rare noise.
+        </figcaption>
+      </figure>
+
+      <p>
+        Interpretation matrix I actually use:
+      </p>
+      <ul class="bullets">
+        <li>Both metrics high vs their floors: continuity.</li>
+        <li>Both low: replacement.</li>
+        <li>High Pearson, low cosine: Pokemon (metamorphosis).</li>
+        <li>High cosine, low Pearson: rare. I treat it cautiously.</li>
+      </ul>
+      <p>
+        For alignment, the Pokemon row is the important one. Oversight tools that
+        only track decoder directions can declare a concept “gone” while the
+        model still uses it under a new axis. That is exactly the kind of gap
+        that makes me nervous about one shot probes in production.
+      </p>
+
+      <h2>Clarity is not only “loss went down”</h2>
+      <p>
+        I overlaid null floors on eval cross entropy across checkpoints. Early
+        training couples high loss with low floors. Mid to late training is
+        stranger: loss plateaus around 3.09 to 3.15 while the cosine floor keeps
+        climbing. Recoverability can improve even when the headline loss curve
+        looks flat.
+      </p>
+      <figure>
+        <img src="images/feature-evolution/rq_next1_floors_vs_loss.png" alt="Eval loss and SAE noise floors across Pythia training steps." width="900" height="500" />
+        <figcaption>
+          Eval loss drops fast early, then flattens. Cosine noise floor keeps
+          rising. “Clearer internal structure” in SAE terms is not identical to
+          “better loss on this eval slice.”
+        </figcaption>
+      </figure>
+      <p>
+        Side experiments I mostly parked: dying features were not enriched on
+        wrong or high loss tokens under a simple proxy, so “GD killed them for
+        bad guesses” did not land. Participation ratio crashes early (energy
+        concentrates into fewer features around step 4k) in the same era as churn,
+        but I do not treat that as a clean compression theory yet.
+      </p>
+
+      <h2>What I am not claiming</h2>
+      <ul class="bullets">
+        <li>Scaffolding vs carrier features is <strong>not</strong> confirmed. I have a measurement stack and an early window that looks like real turnover mixed with metamorphosis.</li>
+        <li>I never ran Hypothesis B: causal ablation on long lived lineages.</li>
+        <li>Dual metric life histories stitched end to end (the planned RQ6 pass) were next when I paused the project.</li>
+        <li>“Clarity” means reproducibility under SAE retraining, not a labeled atlas of human concepts.</li>
+      </ul>
+
+      <h2>Where I would pick it up</h2>
+      <p>
+        The honest next step is boring on purpose: stitch floor aware, dual metric life
+        histories with both metrics across the full checkpoint grid, then read
+        feature cards on persistent, Pokemon, and replacement populations in the
+        early window. Only after that would I trust causal ablations on “carrier”
+        features.
+      </p>
+      <p>
+        For safety, the takeaway is methodological. Temporal claims need
+        time varying chance baselines. Continuity claims need behavior, not only
+        geometry. And if you are building monitors on top of sparse features,
+        ask whether your probe is tracking a direction, a usage pattern, or
+        something that can turn into the other overnight while still doing its
+        job inside the model.
+      </p>
+      <p>
+        The companion post on induction heads and repetition driven harm picks up
+        the same Pythia playground with a different circuit. If you want raw
+        plots and scripts, email me.
+      </p>
+    </article>
+
+    <footer>
+      <p><a href="index.html">← All posts</a></p>
+    </footer>
+  </main>
+</body>
+</html>
